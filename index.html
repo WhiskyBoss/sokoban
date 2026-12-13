@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>推箱子 Sokoban</title>
+<style>
+  :root{--bg:#1b1f2a;--card:#262c3d;--ink:#eef1f8;--mut:#9aa6bf;--acc:#ffb454;--ok:#57d977;--bad:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink)}
+  main{max-width:720px;margin:0 auto;padding:14px 12px 30px}
+  h1{font-size:1.5rem;margin:.2em 0}
+  .sub{color:var(--mut);margin:.2em 0 1em;font-size:.92rem}
+  .card{background:var(--card);border-radius:14px;padding:14px;margin:12px 0}
+  button{background:#39415c;color:var(--ink);border:1px solid #4c567a;border-radius:10px;padding:9px 13px;font-size:1rem;cursor:pointer}
+  button:active{transform:scale(.97)}
+  button.primary{background:var(--acc);color:#231600;border-color:var(--acc);font-weight:700}
+  button.sel{outline:2px solid var(--acc)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  #levels{display:flex;gap:6px;flex-wrap:wrap}
+  #levels button{min-width:44px}
+  #levels button.done{border-color:var(--ok);color:var(--ok)}
+  #board,#editor-grid{display:grid;gap:2px;width:min(94vw,560px);margin:10px auto;touch-action:none;user-select:none}
+  .cell{aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:4px;
+        background:#2e3550;font-size:clamp(13px,4.6vw,30px);line-height:1}
+  .cell.wall{background:#141824}
+  .cell.goal{background:#3d4a2e}
+  .cell.boxgoal{background:#2e5c3a}
+  .cell.dead{outline:2px solid var(--bad)}
+  .stats{display:flex;gap:16px;flex-wrap:wrap;font-size:1.02rem}
+  .stats b{color:var(--acc)}
+  #msg{min-height:1.5em;font-size:1.05rem}
+  #msg.win{color:var(--ok);font-weight:700}
+  #msg.warn{color:var(--bad)}
+  .dpad{display:grid;grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,56px);gap:6px;justify-content:center;margin:8px auto}
+  .dpad button{font-size:1.4rem;padding:0}
+  .dpad .sp{visibility:hidden}
+  textarea{width:100%;min-height:130px;background:#141824;color:var(--ink);border:1px solid #4c567a;
+           border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:.95rem}
+  .palette button{font-size:.95rem}
+  footer{color:var(--mut);font-size:.82rem;margin-top:22px;line-height:1.6}
+  code{background:#141824;padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<main>
+  <h1>📦 推箱子 Sokoban</h1>
+  <p class="sub">把所有箱子推到目標點上。方向鍵 / WASD、觸控滑動或下方按鈕移動；箱子只能推、不能拉。</p>
+
+  <section class="card">
+    <div class="row"><strong>關卡</strong><span id="level-name"></span></div>
+    <div id="levels" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <div class="stats">
+      <span>步數 <b id="st-moves">0</b></span>
+      <span>推箱 <b id="st-pushes">0</b></span>
+      <span>箱子到位 <b id="st-boxes">0/0</b></span>
+    </div>
+    <div id="board" aria-label="遊戲棋盤"></div>
+    <p id="msg"></p>
+    <div class="dpad">
+      <span class="sp"></span><button data-dir="u" aria-label="上">⬆️</button><span class="sp"></span>
+      <button data-dir="l" aria-label="左">⬅️</button><button data-dir="d" aria-label="下">⬇️</button><button data-dir="r" aria-label="右">➡️</button>
+    </div>
+    <div class="row">
+      <button id="btn-undo">↩️ 復原</button>
+      <button id="btn-restart">🔄 重開本關</button>
+      <button id="btn-hint">💡 提示（BFS 求解）</button>
+      <button id="btn-hint-step">依提示走一步</button>
+      <button id="btn-next" class="primary" hidden>下一關 ➡️</button>
+    </div>
+    <p class="sub" id="hint-text">提示使用推箱狀態 BFS 搜尋（上限 60,000 個狀態）；大關卡可能無解或超時，找不到不代表真的無解。</p>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-top:0">🛠️ 關卡編輯器</h2>
+    <p class="sub">選工具後點格子塗繪。驗證規則：恰好 1 名玩家、箱子數＝目標數（至少 1）、地圖須被牆包圍。</p>
+    <div class="row palette" id="palette">
+      <button data-tool="#">🧱 牆</button>
+      <button data-tool=" ">⬜ 地板</button>
+      <button data-tool="$">📦 箱子</button>
+      <button data-tool=".">🎯 目標</button>
+      <button data-tool="@">🧍 玩家</button>
+      <button data-tool="*">✅ 箱+目標</button>
+      <button data-tool="+">🧍🎯 玩家+目標</button>
+    </div>
+    <div id="editor-grid" aria-label="編輯器格線"></div>
+    <div class="row">
+      <button id="btn-ed-clear">清空（只留外牆）</button>
+      <button id="btn-ed-load">載入目前關卡</button>
+      <button id="btn-ed-validate">✔️ 驗證</button>
+      <button id="btn-ed-play" class="primary">▶️ 試玩自訂關卡</button>
+    </div>
+    <p id="ed-msg"></p>
+    <label for="xsb-text"><strong>XSB 文字匯出 / 匯入</strong>（<code>#</code>牆 <code>$</code>箱 <code>.</code>目標 <code>*</code>箱在目標 <code>@</code>玩家 <code>+</code>玩家在目標）</label>
+    <textarea id="xsb-text" spellcheck="false"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-export">⬆️ 匯出編輯器內容</button>
+      <button id="btn-import">⬇️ 匯入到編輯器</button>
+      <button id="btn-import-play">匯入並試玩</button>
+    </div>
+  </section>
+
+  <footer>
+    <p>免責聲明：本頁為非營利教育／娛樂用途的單機小遊戲，所有關卡皆為原創設計，進度僅儲存在你的瀏覽器 localStorage，不會上傳任何資料。BFS 提示有狀態上限，大關卡可能找不到解法或需要較久時間。</p>
+  </footer>
+</main>
+<script>
+"use strict";
+/* ===== Core logic (pure, exposed as window.__app for tests) ===== */
+const DIRS = { u:[0,-1], d:[0,1], l:[-1,0], r:[1,0] };
+const DIR_NAME = { u:"上", d:"下", l:"左", r:"右" };
+function parseXSB(text){
+  const rows = String(text).replace(/\r/g,"").split("\n").filter(r=>r.length>0);
+  const h = rows.length, w = rows.length ? Math.max(...rows.map(r=>r.length)) : 0;
+  const walls = new Set(), goals = new Set(), boxes = [];
+  let player = -1, players = 0;
+  rows.forEach((row,y)=>{
+    for(let x=0;x<row.length;x++){
+      const ch=row[x], i=y*w+x;
+      if(ch==="#") walls.add(i);
+      else if(ch===".") goals.add(i);
+      else if(ch==="$") boxes.push(i);
+      else if(ch==="*"){ boxes.push(i); goals.add(i); }
+      else if(ch==="@"){ player=i; players++; }
+      else if(ch==="+"){ player=i; players++; goals.add(i); }
+    }
+  });
+  boxes.sort((a,b)=>a-b);
+  return { w,h,walls,goals,boxes,player,players };
+}
+function toXSB(lv,state){
+  const boxes = new Set(state?state.boxes:lv.boxes);
+  const player = state?state.player:lv.player;
+  const lines=[];
+  for(let y=0;y<lv.h;y++){
+    let line="";
+    for(let x=0;x<lv.w;x++){
+      const i=y*lv.w+x;
+      if(lv.walls.has(i)) line+="#";
+      else if(boxes.has(i)) line+=lv.goals.has(i)?"*":"$";
+      else if(i===player) line+=lv.goals.has(i)?"+":"@";
+      else if(lv.goals.has(i)) line+=".";
+      else line+=" ";
+    }
+    lines.push(line.replace(/\s+$/,""));
+  }
+  return lines.join("\n");
+}
+function initialState(lv){ return { boxes:lv.boxes.slice(), player:lv.player, moves:0, pushes:0 }; }
+function tryMove(lv,st,dir){
+  const d=DIRS[dir]; if(!d) return null;
+  const px=st.player%lv.w, py=Math.floor(st.player/lv.w);
+  const nx=px+d[0], ny=py+d[1];
+  if(nx<0||ny<0||nx>=lv.w||ny>=lv.h) return null;
+  const ni=ny*lv.w+nx;
+  if(lv.walls.has(ni)) return null;
+  const bi=st.boxes.indexOf(ni);
+  if(bi>=0){
+    const bx=nx+d[0], by=ny+d[1];
+    if(bx<0||by<0||bx>=lv.w||by>=lv.h) return null;
+    const dest=by*lv.w+bx;
+    if(lv.walls.has(dest)||st.boxes.includes(dest)) return null;
+    const boxes=st.boxes.slice(); boxes[bi]=dest; boxes.sort((a,b)=>a-b);
+    return { boxes, player:ni, moves:st.moves+1, pushes:st.pushes+1, pushed:true };
+  }
+  return { boxes:st.boxes.slice(), player:ni, moves:st.moves+1, pushes:st.pushes, pushed:false };
+}
+function isWin(lv,st){ return st.boxes.length>0 && st.boxes.every(b=>lv.goals.has(b)); }
+function cornerDeadlocks(lv,st){
+  const out=[];
+  for(const b of st.boxes){
+    if(lv.goals.has(b)) continue;
+    const x=b%lv.w, y=Math.floor(b/lv.w);
+    const wall=(xx,yy)=>xx<0||yy<0||xx>=lv.w||yy>=lv.h||lv.walls.has(yy*lv.w+xx);
+    if((wall(x,y-1)||wall(x,y+1)) && (wall(x-1,y)||wall(x+1,y))) out.push(b);
+  }
+  return out;
+}
+function validateLevel(lv){
+  const errors=[];
+  if(lv.players!==1) errors.push("需要恰好 1 名玩家（目前 "+lv.players+"）");
+  if(lv.boxes.length===0) errors.push("至少需要 1 個箱子");
+  if(lv.boxes.length!==lv.goals.size) errors.push("箱子數（"+lv.boxes.length+"）必須等於目標數（"+lv.goals.size+"）");
+  if(lv.player>=0){
+    const seen=new Set([lv.player]), q=[lv.player]; let leaks=false;
+    while(q.length){
+      const i=q.pop(), x=i%lv.w, y=Math.floor(i/lv.w);
+      if(x===0||y===0||x===lv.w-1||y===lv.h-1) leaks=true;
+      for(const d of Object.values(DIRS)){
+        const nx=x+d[0], ny=y+d[1];
+        if(nx<0||ny<0||nx>=lv.w||ny>=lv.h) continue;
+        const ni=ny*lv.w+nx;
+        if(!seen.has(ni)&&!lv.walls.has(ni)){ seen.add(ni); q.push(ni); }
+      }
+    }
+    if(leaks) errors.push("地圖未被牆壁完全包圍");
+  }
+  return errors;
+}
+/* Push-based BFS solver with state cap. Returns {moves,pushes,visited} or null. */
+function solve(lv,st,cap){
+  cap=cap||60000;
+  if(isWin(lv,st)) return { moves:"", pushes:0, visited:0 };
+  const start={ boxes:st.boxes.slice(), player:st.player, parent:null, seg:"", pushes:0 };
+  const seen=new Set(), queue=[start]; let head=0;
+  const reach=(boxes,player)=>{
+    const boxSet=new Set(boxes), path=new Map([[player,""]]), q=[player]; let qh=0;
+    while(qh<q.length){
+      const i=q[qh++], x=i%lv.w, y=Math.floor(i/lv.w);
+      for(const name of Object.keys(DIRS)){
+        const d=DIRS[name], nx=x+d[0], ny=y+d[1];
+        if(nx<0||ny<0||nx>=lv.w||ny>=lv.h) continue;
+        const ni=ny*lv.w+nx;
+        if(path.has(ni)||lv.walls.has(ni)||boxSet.has(ni)) continue;
+        path.set(ni,path.get(i)+name); q.push(ni);
+      }
+    }
+    return path;
+  };
+  while(head<queue.length){
+    if(queue.length>cap) return null;
+    const node=queue[head++];
+    const paths=reach(node.boxes,node.player);
+    let minCell=Infinity; for(const c of paths.keys()) if(c<minCell) minCell=c;
+    const nodeKey=node.boxes.join(",")+"|"+minCell;
+    if(seen.has(nodeKey)) continue;
+    seen.add(nodeKey);
+    const boxSet=new Set(node.boxes);
+    for(let bi=0;bi<node.boxes.length;bi++){
+      const b=node.boxes[bi], bx=b%lv.w, by=Math.floor(b/lv.w);
+      for(const name of Object.keys(DIRS)){
+        const d=DIRS[name];
+        const standX=bx-d[0], standY=by-d[1], destX=bx+d[0], destY=by+d[1];
+        if(standX<0||standY<0||destX<0||destY<0||standX>=lv.w||standY>=lv.h||destX>=lv.w||destY>=lv.h) continue;
+        const stand=standY*lv.w+standX, dest=destY*lv.w+destX;
+        if(!paths.has(stand)||lv.walls.has(dest)||boxSet.has(dest)) continue;
+        const boxes=node.boxes.slice(); boxes[bi]=dest; boxes.sort((a,b2)=>a-b2);
+        const child={ boxes, player:b, parent:node, seg:paths.get(stand)+name, pushes:node.pushes+1 };
+        if(isWin(lv,child)){
+          const segs=[]; let n=child;
+          while(n.parent){ segs.unshift(n.seg); n=n.parent; }
+          return { moves:segs.join(""), pushes:child.pushes, visited:queue.length };
+        }
+        if(cornerDeadlocks(lv,child).length) continue;
+        queue.push(child);
+      }
+    }
+  }
+  return null;
+}
+
+const LEVELS = [
+["初試身手","#####\n#@$.#\n#####"],
+["轉個彎","######\n#    #\n# @$ #\n#  . #\n######"],
+["雙箱上推","#######\n# . . #\n# $ $ #\n#  @  #\n#######"],
+["繞柱子","########\n#      #\n# @$   #\n#  # . #\n#      #\n########"],
+["上下夾攻","########\n# .    #\n# $##  #\n#  @ $ #\n#    . #\n########"],
+["三箱齊推","#########\n# . . . #\n# $ $ $ #\n#   @   #\n#########"],
+["石柱之間","#########\n#       #\n# $# #  #\n#  @  . #\n# $#  . #\n#       #\n#########"],
+["雙箱橫移","##########\n#        #\n#  $$    #\n#  @  .. #\n#        #\n##########"],
+["穿越房間","##########\n#    # . #\n# $  #   #\n#  @     #\n# $  #   #\n#    # . #\n##########"],
+["三箱下推","###########\n#         #\n#  $ $ $  #\n#   @     #\n#  . . .  #\n#         #\n###########"],
+["四角歸位","###########\n# .     . #\n#  $   $  #\n#   ###   #\n#  $ @ $  #\n# .     . #\n###########"],
+["倉庫大挑戰","############\n#          #\n#  $    $  #\n#     @    #\n#     $    #\n# .  .   . #\n############"]
+];
+
+/* ===== UI ===== */
+const $=id=>document.getElementById(id);
+const store={
+  get(k,d){ try{ const v=localStorage.getItem(k); return v==null?d:JSON.parse(v); }catch(e){ return d; } },
+  set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+};
+let completed = store.get("sokoban-completed",{});
+let curIndex = 0, curLevel = null, state = null, history = [], customMode = false;
+let lastSolution = null;
+
+function loadLevel(i){
+  curIndex=i; customMode=false;
+  curLevel=parseXSB(LEVELS[i][1]);
+  state=initialState(curLevel); history=[]; lastSolution=null;
+  $("level-name").textContent="第 "+(i+1)+" 關："+LEVELS[i][0];
+  renderLevels(); render();
+  setMsg("");
+}
+function loadCustom(xsb){
+  const lv=parseXSB(xsb);
+  const errs=validateLevel(lv);
+  if(errs.length) return errs;
+  curLevel=lv; customMode=true;
+  state=initialState(lv); history=[]; lastSolution=null;
+  $("level-name").textContent="自訂關卡（試玩）";
+  renderLevels(); render(); setMsg("自訂關卡試玩中，祝順利！");
+  return [];
+}
+function renderLevels(){
+  const box=$("levels"); box.innerHTML="";
+  LEVELS.forEach((lv,i)=>{
+    const b=document.createElement("button");
+    b.textContent=(i+1)+(completed[i]?" ✓":"");
+    if(completed[i]) b.className="done";
+    if(!customMode&&i===curIndex) b.classList.add("sel");
+    b.addEventListener("click",()=>loadLevel(i));
+    box.appendChild(b);
+  });
+}
+function setMsg(t,cls){ const m=$("msg"); m.textContent=t; m.className=cls||""; }
+function render(){
+  const board=$("board");
+  board.style.gridTemplateColumns="repeat("+curLevel.w+",1fr)";
+  board.innerHTML="";
+  const dead=new Set(cornerDeadlocks(curLevel,state));
+  const boxSet=new Set(state.boxes);
+  for(let y=0;y<curLevel.h;y++) for(let x=0;x<curLevel.w;x++){
+    const i=y*curLevel.w+x, cell=document.createElement("div");
+    cell.className="cell";
+    if(curLevel.walls.has(i)){ cell.classList.add("wall"); cell.textContent="🧱"; }
+    else if(boxSet.has(i)){
+      if(curLevel.goals.has(i)){ cell.classList.add("boxgoal"); cell.textContent="✅"; }
+      else cell.textContent="📦";
+      if(dead.has(i)) cell.classList.add("dead");
+    }
+    else if(i===state.player){ cell.textContent="🧍"; if(curLevel.goals.has(i)) cell.classList.add("goal"); }
+    else if(curLevel.goals.has(i)){ cell.classList.add("goal"); cell.textContent="🎯"; }
+    board.appendChild(cell);
+  }
+  $("st-moves").textContent=state.moves;
+  $("st-pushes").textContent=state.pushes;
+  const on=state.boxes.filter(b=>curLevel.goals.has(b)).length;
+  $("st-boxes").textContent=on+"/"+state.boxes.length;
+  $("btn-next").hidden=!(isWin(curLevel,state)&&!customMode&&curIndex<LEVELS.length-1);
+}
+function move(dir){
+  if(isWin(curLevel,state)) return false;
+  const next=tryMove(curLevel,state,dir);
+  if(!next) return false;
+  history.push(state); state=next; lastSolution=null;
+  render();
+  if(isWin(curLevel,state)){
+    setMsg("🎉 過關！步數 "+state.moves+"、推箱 "+state.pushes+" 次。","win");
+    if(!customMode){ completed[curIndex]=true; store.set("sokoban-completed",completed); renderLevels(); }
+  } else if(cornerDeadlocks(curLevel,state).length){
+    setMsg("⚠️ 有箱子卡在牆角（不在目標上），這局可能已經無解，建議復原或重開。","warn");
+  } else setMsg("");
+  return true;
+}
+function undo(){
+  if(!history.length) return false;
+  state=history.pop(); lastSolution=null; render(); setMsg("");
+  return true;
+}
+function restart(){
+  state=initialState(curLevel); history=[]; lastSolution=null; render(); setMsg("");
+}
+function hint(){
+  const sol=solve(curLevel,state,60000);
+  lastSolution=sol;
+  if(!sol){
+    $("hint-text").textContent="😵 在 60,000 個狀態內找不到解法：可能已無解，或是大關卡搜尋超時（不代表真的無解）。可試著復原幾步再提示。";
+    return null;
+  }
+  if(!sol.moves){ $("hint-text").textContent="已經過關了！"; return sol; }
+  const arrows={u:"⬆️",d:"⬇️",l:"⬅️",r:"➡️"};
+  $("hint-text").textContent="💡 下一步往「"+DIR_NAME[sol.moves[0]]+"」走。完整解法共 "+sol.moves.length+" 步、推箱 "+sol.pushes+" 次："+
+    sol.moves.split("").map(c=>arrows[c]).join("");
+  return sol;
+}
+function hintStep(){
+  if(!lastSolution) hint();
+  if(lastSolution&&lastSolution.moves) return move(lastSolution.moves[0]);
+  return false;
+}
+document.addEventListener("keydown",e=>{
+  const map={ArrowUp:"u",ArrowDown:"d",ArrowLeft:"l",ArrowRight:"r",w:"u",s:"d",a:"l",d:"r",W:"u",S:"d",A:"l",D:"r"};
+  const dir=map[e.key];
+  if(dir&&!/TEXTAREA|INPUT/.test(document.activeElement.tagName)){ e.preventDefault(); move(dir); }
+});
+document.querySelectorAll(".dpad button").forEach(b=>b.addEventListener("click",()=>move(b.dataset.dir)));
+let touchStart=null;
+$("board").addEventListener("touchstart",e=>{ touchStart=[e.touches[0].clientX,e.touches[0].clientY]; },{passive:true});
+$("board").addEventListener("touchend",e=>{
+  if(!touchStart) return;
+  const dx=e.changedTouches[0].clientX-touchStart[0], dy=e.changedTouches[0].clientY-touchStart[1];
+  touchStart=null;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<24) return;
+  move(Math.abs(dx)>Math.abs(dy)?(dx>0?"r":"l"):(dy>0?"d":"u"));
+},{passive:true});
+$("btn-undo").addEventListener("click",undo);
+$("btn-restart").addEventListener("click",restart);
+$("btn-hint").addEventListener("click",hint);
+$("btn-hint-step").addEventListener("click",hintStep);
+$("btn-next").addEventListener("click",()=>{ if(curIndex<LEVELS.length-1) loadLevel(curIndex+1); });
+
+/* ===== Editor ===== */
+const ED_W=10, ED_H=8;
+let edGrid=[], edTool="#";
+function edClear(){
+  edGrid=[];
+  for(let y=0;y<ED_H;y++){ const row=[];
+    for(let x=0;x<ED_W;x++) row.push((x===0||y===0||x===ED_W-1||y===ED_H-1)?"#":" ");
+    edGrid.push(row);
+  }
+  renderEditor();
+}
+function edText(){
+  const lines=edGrid.map(r=>r.join("").replace(/\s+$/,""));
+  while(lines.length&&lines[lines.length-1]==="") lines.pop();
+  return lines.join("\n");
+}
+function edSetFromText(text){
+  const rows=String(text).replace(/\r/g,"").split("\n").filter(r=>r.length>0);
+  edGrid=[];
+  for(let y=0;y<ED_H;y++){ const row=[];
+    for(let x=0;x<ED_W;x++) row.push(rows[y]&&rows[y][x]?rows[y][x]:" ");
+    edGrid.push(row);
+  }
+  renderEditor();
+}
+function edPaint(x,y,tool){
+  tool=tool||edTool;
+  if(tool==="@"||tool==="+"){
+    for(let yy=0;yy<ED_H;yy++) for(let xx=0;xx<ED_W;xx++){
+      if(edGrid[yy][xx]==="@") edGrid[yy][xx]=" ";
+      if(edGrid[yy][xx]==="+") edGrid[yy][xx]=".";
+    }
+  }
+  const cur=edGrid[y][x], onGoal=(cur==="."||cur==="*"||cur==="+");
+  if(tool==="@"&&onGoal) tool="+";
+  else if(tool==="$"&&onGoal) tool="*";
+  else if(tool==="."&&cur==="$") tool="*";
+  else if(tool==="."&&cur==="@") tool="+";
+  edGrid[y][x]=tool;
+  renderEditor();
+}
+function renderEditor(){
+  const g=$("editor-grid");
+  g.style.gridTemplateColumns="repeat("+ED_W+",1fr)";
+  g.innerHTML="";
+  const glyph={"#":"🧱"," ":"","$":"📦",".":"🎯","@":"🧍","*":"✅","+":"🧍"};
+  for(let y=0;y<ED_H;y++) for(let x=0;x<ED_W;x++){
+    const cell=document.createElement("div");
+    cell.className="cell"+(edGrid[y][x]==="#"?" wall":edGrid[y][x]==="."||edGrid[y][x]==="+"?" goal":edGrid[y][x]==="*"?" boxgoal":"");
+    cell.textContent=glyph[edGrid[y][x]]||"";
+    cell.dataset.x=x; cell.dataset.y=y;
+    cell.addEventListener("click",()=>edPaint(x,y));
+    g.appendChild(cell);
+  }
+}
+function edValidate(){
+  const errs=validateLevel(parseXSB(edText()));
+  $("ed-msg").textContent=errs.length?("❌ "+errs.join("；")):"✅ 驗證通過，可以試玩！";
+  $("ed-msg").style.color=errs.length?"var(--bad)":"var(--ok)";
+  return errs;
+}
+document.querySelectorAll("#palette button").forEach(b=>b.addEventListener("click",()=>{
+  edTool=b.dataset.tool;
+  document.querySelectorAll("#palette button").forEach(x=>x.classList.toggle("sel",x===b));
+}));
+$("btn-ed-clear").addEventListener("click",edClear);
+$("btn-ed-load").addEventListener("click",()=>{ edSetFromText(toXSB(curLevel)); edValidate(); });
+$("btn-ed-validate").addEventListener("click",edValidate);
+$("btn-ed-play").addEventListener("click",()=>{
+  const errs=loadCustom(edText());
+  if(errs.length){ $("ed-msg").textContent="❌ "+errs.join("；"); $("ed-msg").style.color="var(--bad)"; }
+  else window.scrollTo({top:0,behavior:"smooth"});
+});
+$("btn-export").addEventListener("click",()=>{ $("xsb-text").value=edText(); });
+$("btn-import").addEventListener("click",()=>{ edSetFromText($("xsb-text").value); edValidate(); });
+$("btn-import-play").addEventListener("click",()=>{
+  const errs=loadCustom($("xsb-text").value);
+  if(errs.length){ $("ed-msg").textContent="❌ "+errs.join("；"); $("ed-msg").style.color="var(--bad)"; }
+  else window.scrollTo({top:0,behavior:"smooth"});
+});
+
+edClear();
+edSetFromText(LEVELS[0][1]);
+loadLevel(0);
+
+window.__app = { DIRS, DIR_NAME, LEVELS, parseXSB, toXSB, initialState, tryMove, isWin,
+  cornerDeadlocks, validateLevel, solve, loadLevel, loadCustom, move, undo, restart, hint, hintStep,
+  edClear, edText, edSetFromText, edPaint, edValidate,
+  getState:()=>state, getLevel:()=>curLevel, getIndex:()=>curIndex,
+  getHistoryLength:()=>history.length, getCompleted:()=>completed, isCustom:()=>customMode };
+</script>
+</body>
+</html>
